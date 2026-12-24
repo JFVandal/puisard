@@ -1,0 +1,242 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Puisard — à distance</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;font-family:-apple-system,Segoe UI,Roboto,sans-serif;
+background:linear-gradient(160deg,#0b1d2a,#123a52 55%,#0e2a3d);color:#eaf4fa;
+min-height:100vh;padding:18px 14px 34px}
+.wrap{max-width:460px;margin:0 auto}
+h1{margin:4px 0 2px;font-size:30px}
+.sub{color:#9fc3d8;margin:0 0 14px;font-size:14px}
+.card{background:rgba(255,255,255,.07);border:1px solid rgba(255,255,255,.14);
+border-radius:16px;padding:16px;margin:0 0 14px}
+.badge{display:inline-block;padding:6px 14px;border-radius:999px;
+font-weight:700;background:#616161}
+.big{font-size:64px;font-weight:800;line-height:1.1}
+.big small{font-size:24px;color:#9fc3d8}
+.jauge{height:18px;background:rgba(0,0,0,.35);border-radius:999px;overflow:hidden;margin:10px 0}
+.jauge div{height:100%;background:#1e88c7;width:0%}
+canvas{width:100%;background:rgba(0,0,0,.35);border-radius:12px;touch-action:pan-y}
+#info{font-size:20px;font-weight:700;min-height:28px;margin:6px 0}
+.warn{background:#e65100;color:#fff;padding:10px 14px;border-radius:12px;margin:0 0 14px;display:none}
+a{color:#29b6f6}
+.foot{color:#9fc3d8;font-size:13px;text-align:center}
+button{background:#1565c0;color:#fff;border:0;border-radius:12px;
+padding:12px 18px;font-size:16px;cursor:pointer}
+input{width:100%;padding:12px;border-radius:12px;border:1px solid rgba(255,255,255,.3);
+background:rgba(0,0,0,.3);color:#fff;font-size:16px;margin:8px 0}
+</style>
+</head>
+<body>
+<div class="wrap">
+<h1>Puisard</h1>
+<p class="sub">Lecture à distance, mise à jour à la minute. Lecture seulement.</p>
+<div class="warn" id="warn"></div>
+
+<div class="card" id="login">
+<h2 style="margin:0 0 6px;font-size:19px">Mot de passe de lecture</h2>
+<p style="color:#c7dfea;margin:0">Entre le mot de passe de l'utilisateur Miroir.
+Il reste dans ton navigateur, sur cet appareil seulement.</p>
+<input type="password" id="mdp" placeholder="Mot de passe Miroir">
+<button onclick="connecter()">Ouvrir le puisard</button>
+</div>
+
+<div id="app" style="display:none">
+<div class="card">
+<span class="badge" id="badge">Connexion...</span>
+<div class="big"><span id="hauteur">--</span> <small>cm d'eau</small></div>
+<div class="jauge"><div id="barre"></div></div>
+<p style="color:#c7dfea;margin:0;line-height:1.7">
+Capteur → eau : <b id="distance">--</b> cm<br>
+Rempli : <b id="pct">--</b> &middot; Coups de pompe aujourd'hui : <b id="coups">--</b><br>
+<span id="fraicheur">En attente de données...</span></p>
+</div>
+
+<div class="card">
+<h2 style="margin:0 0 8px;font-size:19px">Dernières 24 heures</h2>
+<div id="info">Chargement...</div>
+<canvas id="c" height="420"></canvas>
+<p style="color:#9fc3d8;font-size:13px;margin:6px 0 0">
+Un point à la minute. Touche et glisse horizontalement pour lire un point,
+verticalement pour défiler la page.</p>
+</div>
+
+<div class="card">
+<h2 style="margin:0 0 8px;font-size:19px">Coups de pompe par jour — un an</h2>
+<div id="infoCoups">Chargement...</div>
+<canvas id="cc" height="300"></canvas>
+</div>
+</div>
+<p style="text-align:center"><a href="#" onclick="localStorage.removeItem('puisardMdp');location.reload();return false;">Oublier le mot de passe gardé</a></p>
+<p class="foot">Puisard à distance &middot; données publiées par l'ESP32 à la maison</p>
+</div>
+
+<script src="https://unpkg.com/mqtt@5.10.1/dist/mqtt.min.js"></script>
+<script>
+const COURTIER="wss://z19f9d16.aka.us-east-1.emqxsl.com:8084/mqtt";
+let etat=null,pts=[],prof=71,sel=-1,coupsAn=[],auj=-1,selCoup=-1,dernierEpoch=0;
+
+function connecter(){
+  const mdp=document.getElementById('mdp').value;
+  if(!mdp)return;
+  localStorage.setItem('puisardMdp',mdp);
+  demarrer(mdp);
+}
+function demarrer(mdp){
+  document.getElementById('login').style.display='none';
+  document.getElementById('app').style.display='block';
+  const client=mqtt.connect(COURTIER,{username:'Miroir',password:mdp,
+    clientId:'miroir-'+Math.random().toString(16).slice(2,10)});
+  client.on('connect',()=>{document.getElementById('badge').textContent='Connecté, lecture des données...';
+    client.subscribe(['puisard/etat','puisard/courbe','puisard/coups']);
+  });
+  client.on('message',(sujet,charge)=>{
+    try{
+      const d=JSON.parse(charge.toString());
+      if(sujet==='puisard/etat'){etat=d;dernierEpoch=d.epoch;majEtat();}
+      if(sujet==='puisard/courbe'){pts=d.points;prof=d.profondeur||71;
+        sel=pts.length-1;dessiner();majInfo();}
+      if(sujet==='puisard/coups'){coupsAn=d.coups;auj=d.aujourdhui;
+        selCoup=auj;dessinerCoups();majInfoCoups();}
+    }catch(e){}
+  });
+  client.on('error',(err)=>{
+    const w=document.getElementById('warn');
+    w.style.display='block';
+    w.textContent='Connexion refusée : '+(err&&err.message?err.message:'mot de passe à vérifier');
+    localStorage.removeItem('puisardMdp');
+    document.getElementById('login').style.display='block';
+    document.getElementById('app').style.display='none';
+  });
+}
+function majEtat(){
+  const noms=['Niveau normal','Niveau haut','Niveau critique','Capteur sans réponse'];
+  const coul=['#2e7d32','#e65100','#b71c1c','#616161'];
+  const b=document.getElementById('badge');
+  b.textContent=noms[etat.etat]||'—';b.style.background=coul[etat.etat]||'#616161';
+  document.getElementById('hauteur').textContent=
+    etat.hauteur<0?'--':etat.hauteur.toFixed(0);
+  document.getElementById('distance').textContent=
+    etat.distance<0?'--':etat.distance.toFixed(0);
+  const pct=etat.profondeur>0?Math.max(0,Math.min(100,
+    Math.round(etat.hauteur*100/etat.profondeur))):0;
+  document.getElementById('pct').textContent=pct+' %';
+  document.getElementById('barre').style.width=pct+'%';
+  document.getElementById('barre').style.background=
+    etat.etat===2?'#d32f2f':etat.etat===1?'#ef8f2c':'#1e88c7';
+  document.getElementById('coups').textContent=etat.coups;
+  majFraicheur();
+}
+function majFraicheur(){
+  if(!dernierEpoch)return;
+  const min=Math.max(0,Math.round(Date.now()/1000-dernierEpoch)/60);
+  const el=document.getElementById('fraicheur');
+  const w=document.getElementById('warn');
+  if(min<3){el.textContent='Donnée fraîche, moins de 3 minutes.';
+    w.style.display='none';}
+  else{el.textContent='Dernière donnée il y a '+Math.round(min)+' minutes.';
+    if(min>=5){w.style.display='block';
+      w.textContent='Aucune donnée depuis '+Math.round(min)+
+      ' minutes : panne de courant ou Wi-Fi perdu à la maison ?';}}
+}
+setInterval(majFraicheur,30000);
+
+const cv=document.getElementById('c'),ctx=cv.getContext('2d');
+function heure(i){const d=new Date(Date.now()-(pts.length-1-i)*60000);
+  return d.toLocaleTimeString('fr-CA',{hour:'2-digit',minute:'2-digit'});}
+function dessiner(){
+  const W=cv.width=cv.clientWidth*2,H=cv.height=840;
+  const mL=90,mR=30,mT=30,mB=80,gW=W-mL-mR,gH=H-mT-mB;
+  ctx.clearRect(0,0,W,H);ctx.font='26px sans-serif';
+  const y=v=>mT+gH-(v/prof)*gH;
+  const x=i=>mL+(pts.length<2?0:i*gW/(pts.length-1));
+  ctx.strokeStyle='rgba(255,255,255,.15)';ctx.fillStyle='#9fc3d8';ctx.lineWidth=1;
+  for(let v=0;v<=prof;v+=10){ctx.beginPath();ctx.moveTo(mL,y(v));
+    ctx.lineTo(W-mR,y(v));ctx.stroke();ctx.fillText(v+'',18,y(v)+8);}
+  ctx.fillText('cm',18,26);
+  for(let i=0;i<pts.length;i+=240)ctx.fillText(heure(i),x(i)-32,H-34);
+  function seuil(dist,coul,nom){if(!etat)return;const h=prof-dist;
+    if(h<0||h>prof)return;ctx.strokeStyle=coul;ctx.setLineDash([10,8]);
+    ctx.lineWidth=2;ctx.beginPath();ctx.moveTo(mL,y(h));
+    ctx.lineTo(W-mR,y(h));ctx.stroke();ctx.setLineDash([]);
+    ctx.fillStyle=coul;ctx.fillText(nom,W-mR-150,y(h)-10);}
+  if(etat){seuil(etat.niveauPompe,'#42a5f5','pompe');
+    seuil(etat.seuilAlerte,'#ef8f2c','alerte');
+    seuil(etat.seuilCritique,'#e53935','critique');}
+  ctx.strokeStyle='#29b6f6';ctx.lineWidth=3;ctx.beginPath();
+  let started=false;
+  for(let i=0;i<pts.length;i++){const v=pts[i];
+    if(v<0){started=false;continue;}
+    if(!started){ctx.moveTo(x(i),y(v));started=true;}
+    else ctx.lineTo(x(i),y(v));}
+  ctx.stroke();
+  if(sel>=0&&sel<pts.length&&pts[sel]>=0){
+    ctx.strokeStyle='rgba(255,255,255,.5)';ctx.lineWidth=1;
+    ctx.beginPath();ctx.moveTo(x(sel),mT);ctx.lineTo(x(sel),mT+gH);ctx.stroke();
+    ctx.fillStyle='#fff';ctx.beginPath();
+    ctx.arc(x(sel),y(pts[sel]),9,0,7);ctx.fill();}
+}
+function majInfo(){const el=document.getElementById('info');
+  if(sel>=0&&pts[sel]>=0)el.textContent=heure(sel)+' — '+
+    pts[sel].toFixed(1)+" cm d'eau";
+  else el.textContent='En attente de la courbe...';}
+
+const cc=document.getElementById('cc'),ctxc=cc.getContext('2d');
+const MOIS=['janv.','févr.','mars','avr.','mai','juin','juil.','août',
+  'sept.','oct.','nov.','déc.'];
+function dateJour(i){const d=new Date(new Date().getFullYear(),0,1+i);
+  return d.getDate()+' '+MOIS[d.getMonth()];}
+function dessinerCoups(){
+  const W=cc.width=cc.clientWidth*2,H=cc.height=600;
+  const mL=80,mR=20,mT=30,mB=80,gW=W-mL-mR,gH=H-mT-mB;
+  ctxc.clearRect(0,0,W,H);ctxc.font='26px sans-serif';
+  let mx=5;for(const v of coupsAn)if(v>mx)mx=v;
+  ctxc.strokeStyle='rgba(255,255,255,.15)';ctxc.fillStyle='#9fc3d8';
+  for(let v=0;v<=mx;v+=Math.max(1,Math.round(mx/5))){
+    const y=mT+gH-(v/mx)*gH;ctxc.beginPath();ctxc.moveTo(mL,y);
+    ctxc.lineTo(W-mR,y);ctxc.stroke();ctxc.fillText(v+'',24,y+8);}
+  const bw=gW/366;
+  for(let i=0;i<366;i++){const v=coupsAn[i]||0;if(!v)continue;
+    const h=(v/mx)*gH;
+    ctxc.fillStyle=i===selCoup?'#ffffff':(i===auj?'#ef8f2c':'#29b6f6');
+    ctxc.fillRect(mL+i*bw,mT+gH-h,Math.max(2,bw-1),h);}
+  ctxc.fillStyle='#9fc3d8';
+  const jm=[0,31,59,90,120,151,181,212,243,273,304,334];
+  for(let m=0;m<12;m++)ctxc.fillText(MOIS[m],mL+jm[m]*bw,H-34);
+}
+function majInfoCoups(){const el=document.getElementById('infoCoups');
+  if(selCoup>=0)el.textContent=dateJour(selCoup)+' — '+
+    (coupsAn[selCoup]||0)+' coup(s)';
+  else el.textContent='En attente...';}
+
+function gestes(canvas,choisir){
+  let dX=0,dY=0,mode='';
+  canvas.addEventListener('touchstart',e=>{dX=e.touches[0].clientX;
+    dY=e.touches[0].clientY;mode='';choisir(e);},{passive:true});
+  canvas.addEventListener('touchmove',e=>{
+    const dx=e.touches[0].clientX-dX,dy=e.touches[0].clientY-dY;
+    if(!mode&&Math.max(Math.abs(dx),Math.abs(dy))>10)
+      mode=Math.abs(dx)>Math.abs(dy)?'lecture':'defile';
+    if(mode==='lecture'){choisir(e);e.preventDefault();}},{passive:false});
+  canvas.addEventListener('mousedown',choisir);
+  canvas.addEventListener('mousemove',e=>{if(e.buttons)choisir(e);});
+}
+gestes(cv,e=>{const r=cv.getBoundingClientRect();
+  const px=(e.touches?e.touches[0].clientX:e.clientX)-r.left;
+  sel=Math.round((px-45)/(r.width-60)*(pts.length-1));
+  sel=Math.max(0,Math.min(pts.length-1,sel));dessiner();majInfo();});
+gestes(cc,e=>{const r=cc.getBoundingClientRect();
+  const px=(e.touches?e.touches[0].clientX:e.clientX)-r.left;
+  selCoup=Math.floor((px-40)/(r.width-50)*366);
+  selCoup=Math.max(0,Math.min(365,selCoup));dessinerCoups();majInfoCoups();});
+window.addEventListener('resize',()=>{dessiner();dessinerCoups();});
+
+const sauve=localStorage.getItem('puisardMdp');
+if(sauve)demarrer(sauve);
+</script>
+</body>
+</html>
